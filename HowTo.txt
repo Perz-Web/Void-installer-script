@@ -9,7 +9,7 @@ Make sure to include the capital letters.
 Alternatively use this:
 
 xbps-install -u xbps
-xbps-install -Sy git
+xbps-install -Sy git gptfdisk
 git clone https://github.com/Perz-Web/Void-installer-script.git
 cd Void-installer-script
 bash install.sh
