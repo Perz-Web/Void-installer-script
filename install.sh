@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Automatic Void Linux installer (glibc, UEFI, GPT)
-# Features: ext4 or btrfs, GRUB, optional dual boot, swap file,
-# GPU drivers, selectable desktop(s) + login manager, reviewable package list.
+# Automatic Void Linux installer (glibc)
+# UEFI, GPT, ext4 or btrfs, GRUB, kernel choice, swap file,
+# GPU drivers, optional dual boot, selectable desktop(s) + login manager,
+# reviewable package list.
 set -Eeuo pipefail
 
 # ───────────────────────── Colors & helpers ─────────────────────────
@@ -44,7 +45,7 @@ in_list() {
     local needle="$1" item
     shift
     for item in "$@"; do
-        [[ "$item" == "$needle" ]] && return 0
+        if [[ "$item" == "$needle" ]]; then return 0; fi
     done
     return 1
 }
@@ -57,7 +58,7 @@ choose() {
     printf '%s%s%s\n' "$BOLD" "$title" "$RESET"
     for i in "${!opts[@]}"; do
         mark=""
-        (( i + 1 == default )) && mark=" ${GREEN}(default)${RESET}"
+        if (( i + 1 == default )); then mark=" ${GREEN}(default)${RESET}"; fi
         printf '  %s%d)%s %s%s\n' "$YELLOW" "$((i + 1))" "$RESET" "${opts[$i]}" "$mark"
     done
     while true; do
@@ -80,36 +81,23 @@ free_gib() {
     echo $(( (last - first + 1) * ss / 1073741824 ))
 }
 
-read_password() {
-    local pass confirm
-    while true; do
-        printf '%s?%s  Enter password for %s: ' "$CYAN" "$RESET" "$1"; read -rs pass; echo ""
-        printf '%s?%s  Confirm password for %s: ' "$CYAN" "$RESET" "$1"; read -rs confirm; echo ""
-        if [[ -n "$pass" && "$pass" == "$confirm" ]]; then
-            printf -v "$2" '%s' "$pass"
-            return
-        fi
-        err "Passwords do not match or are empty. Try again."
-    done
-}
-
-# ───────────────────────── Package helpers ─────────────────────────
+# ───────────────────────── Package list & helpers ─────────────────────────
 REPO_URL="https://repo-default.voidlinux.org/current"
 PACKAGES=()
-PROTECTED=(base-system grub-x86_64-efi efibootmgr NetworkManager)
+PROTECTED=(base-system grub-x86_64-efi efibootmgr NetworkManager dbus)
 ENABLE_SERVICES=(dbus NetworkManager)
 
 add_pkgs() {
     local p
     for p in "$@"; do
-        in_list "$p" "${PACKAGES[@]}" || PACKAGES+=("$p")
+        if ! in_list "$p" "${PACKAGES[@]}"; then PACKAGES+=("$p"); fi
     done
 }
 
 add_svc() {
     local s
     for s in "$@"; do
-        in_list "$s" "${ENABLE_SERVICES[@]}" || ENABLE_SERVICES+=("$s")
+        if ! in_list "$s" "${ENABLE_SERVICES[@]}"; then ENABLE_SERVICES+=("$s"); fi
     done
 }
 
@@ -122,9 +110,9 @@ show_packages() {
     printf '\n%sPackages to install (%d):%s\n' "$BOLD" "$n" "$RESET"
     for i in "${!PACKAGES[@]}"; do
         printf '  %s%3d)%s %-26s' "$YELLOW" "$((i + 1))" "$RESET" "${PACKAGES[$i]}"
-        (( (i + 1) % 3 == 0 )) && echo ""
+        if (( (i + 1) % 3 == 0 )); then echo ""; fi
     done
-    (( n % 3 != 0 )) && echo ""
+    if (( n % 3 != 0 )); then echo ""; fi
 }
 
 review_packages() {
@@ -136,7 +124,9 @@ review_packages() {
         ask "[c] continue   [a] add packages   [r] remove packages   (Enter = continue): "
         read -r choice
         case "${choice,,}" in
-            ""|c) break ;;
+            ""|c)
+                break
+                ;;
             a)
                 ask "Packages to add (space-separated): "
                 read -r input
@@ -147,7 +137,7 @@ review_packages() {
                         PACKAGES+=("$tok")
                         ok "Added $tok"
                     else
-                        warn "'$tok' not found in enabled Void repositories."
+                        warn "'$tok' not found in the enabled repositories."
                     fi
                 done
                 ;;
@@ -159,7 +149,7 @@ review_packages() {
                     if [[ "$tok" =~ ^[0-9]+$ ]] && (( 10#$tok >= 1 && 10#$tok <= ${#PACKAGES[@]} )); then
                         drop+=("${PACKAGES[$((10#$tok - 1))]}")
                     else
-                        in_list "$tok" "${PACKAGES[@]}" || warn "'$tok' isn't in the list."
+                        if ! in_list "$tok" "${PACKAGES[@]}"; then warn "'$tok' isn't in the list."; fi
                         drop+=("$tok")
                     fi
                 done
@@ -178,7 +168,9 @@ review_packages() {
                 done
                 PACKAGES=("${new[@]}")
                 ;;
-            *) err "Please enter c, a or r." ;;
+            *)
+                err "Please enter c, a or r."
+                ;;
         esac
     done
 }
@@ -190,11 +182,11 @@ banner
 [[ -d /sys/firmware/efi/efivars ]] || die "Not booted in UEFI mode. This script only supports UEFI."
 
 info "Checking internet connection..."
-ping -c 1 -W 3 repo-default.voidlinux.org &>/dev/null || die "No internet connection. Connect first (wpa_supplicant / dhclient / nmcli)."
+ping -c 1 -W 3 repo-default.voidlinux.org &>/dev/null || die "No internet connection. Connect first."
 ok "Online"
 
 info "Syncing XBPS repository index..."
-xbps-install -S || die "Failed to sync XBPS repositories."
+xbps-install -S || die "Failed to sync XBPS index."
 ok "XBPS synced"
 
 # ───────────────────────── Drive selection ─────────────────────────
@@ -229,11 +221,11 @@ choose "Installation mode" 1 MODE_CHOICE \
     "Dual boot ${DIM}(keep existing partitions, install into free space)${RESET}"
 
 DUAL_BOOT=0
-(( MODE_CHOICE == 2 )) && DUAL_BOOT=1
+if (( MODE_CHOICE == 2 )); then DUAL_BOOT=1; fi
 
 if (( DUAL_BOOT )); then
     [[ "$(lsblk -dnro PTTYPE "$DISK")" == "gpt" ]] \
-        || die "Dual boot needs a GPT-partitioned disk."
+        || die "Dual boot needs a GPT-partitioned disk, and $DISK isn't one."
 
     echo ""
     lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTTYPENAME "$DISK"
@@ -250,7 +242,7 @@ if (( DUAL_BOOT )); then
     ok "Will reuse ${BOLD}$EFI_PART${RESET} as the EFI partition"
 
     FREE_GIB=$(free_gib "$DISK")
-    (( FREE_GIB >= 20 )) || die "Only ${FREE_GIB} GiB free on $DISK (need at least 20 GiB)."
+    (( FREE_GIB >= 20 )) || die "Only ${FREE_GIB} GiB of unallocated space on $DISK (need at least 20)."
     info "Largest unallocated block: ${BOLD}${FREE_GIB} GiB${RESET}"
 
     while true; do
@@ -264,19 +256,94 @@ if (( DUAL_BOOT )); then
         fi
         err "Enter a whole number between 20 and ${FREE_GIB}."
     done
-    warn "Turn off Windows Fast Startup (and suspend BitLocker) first."
+    warn "Turn off Windows Fast Startup (and suspend BitLocker) first, or Windows may not be detected."
 else
     if [[ "$DISK" =~ [0-9]$ ]]; then PART_PREFIX="${DISK}p"; else PART_PREFIX="$DISK"; fi
     EFI_PART="${PART_PREFIX}1"
     ROOT_PART="${PART_PREFIX}2"
 fi
 
+# ───────────────────────── System configuration ─────────────────────────
+step "System configuration"
+
+ask "Hostname [void]: "; read -r HOSTNAME; HOSTNAME="${HOSTNAME:-void}"
+
+while true; do
+    ask "Timezone [America/Toronto] (type 'list' to browse): "
+    read -r TIMEZONE
+    TIMEZONE="${TIMEZONE:-America/Toronto}"
+    if [[ "$TIMEZONE" == "list" ]]; then
+        timedatectl list-timezones | less || true
+        continue
+    fi
+    if [[ -f "/usr/share/zoneinfo/$TIMEZONE" ]]; then break; fi
+    err "Invalid timezone: $TIMEZONE"
+done
+
+while true; do
+    ask "Locale [en_CA.UTF-8]: "
+    read -r LOCALE
+    LOCALE="${LOCALE:-en_CA.UTF-8}"
+    if grep -q "^#\?$LOCALE " /etc/default/libc-locales 2>/dev/null || [[ "$LOCALE" =~ ^[a-z]{2}_[A-Z]{2}\.UTF-8$ ]]; then break; fi
+    err "Invalid locale: $LOCALE"
+done
+
+KEYMAPS_ALL=$(localectl list-keymaps 2>/dev/null || true)
+while true; do
+    ask "Keyboard layout [us] (type 'list' to browse): "
+    read -r KEYMAP
+    KEYMAP="${KEYMAP:-us}"
+    if [[ "$KEYMAP" == "list" ]]; then
+        printf '%s\n' "$KEYMAPS_ALL" | less || true
+        continue
+    fi
+    if [[ -z "$KEYMAPS_ALL" ]] || grep -qxF -- "$KEYMAP" <<<"$KEYMAPS_ALL"; then break; fi
+    err "Unknown keyboard layout: $KEYMAP"
+done
+if loadkeys "$KEYMAP" 2>/dev/null; then
+    ok "Keyboard layout ${BOLD}$KEYMAP${RESET} applied to this session"
+else
+    warn "Couldn't apply $KEYMAP to this session (it will still be set on the installed system)."
+fi
+
+ask "Username: "; read -r USERNAME
+while [[ ! "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; do
+    err "Invalid username (lowercase letters, digits, - and _ only)."
+    ask "Username: "; read -r USERNAME
+done
+
+read_password() {
+    local pass confirm
+    while true; do
+        printf '%s?%s  Enter password for %s: ' "$CYAN" "$RESET" "$1"; read -rs pass; echo ""
+        printf '%s?%s  Confirm password for %s: ' "$CYAN" "$RESET" "$1"; read -rs confirm; echo ""
+        if [[ -n "$pass" && "$pass" == "$confirm" ]]; then
+            printf -v "$2" '%s' "$pass"
+            return
+        fi
+        err "Passwords do not match or are empty. Try again."
+    done
+}
+
+read_password "$USERNAME" USER_PASS
+read_password "root" ROOT_PASS
+
+# ───────────────────────── Kernel choice ─────────────────────────
+step "Kernel choice"
+
+choose "Kernel package" 1 KERNEL_CHOICE \
+    "linux ${DIM}(standard Void kernel)${RESET}" \
+    "linux-lts ${DIM}(long-term support kernel)${RESET}"
+
+KERNEL_PKG="linux"
+(( KERNEL_CHOICE == 2 )) && KERNEL_PKG="linux-lts"
+
 # ───────────────────────── Filesystem & swap ─────────────────────────
 step "Filesystem & swap"
 
 choose "Root filesystem" 1 FS_CHOICE \
-    "ext4 ${DIM}(simple, rock solid)${RESET}" \
-    "btrfs ${DIM}(snapshots, compression)${RESET}"
+    "ext4" \
+    "btrfs"
 
 FS_TYPE="ext4"
 (( FS_CHOICE == 2 )) && FS_TYPE="btrfs"
@@ -286,96 +353,69 @@ read -r SWAP_GIB
 SWAP_GIB="${SWAP_GIB:-4}"
 [[ "$SWAP_GIB" =~ ^[0-9]+$ ]] || die "Invalid swap size."
 
-# ───────────────────────── System configuration ─────────────────────────
-step "System configuration"
+# ───────────────────────── GPU drivers ─────────────────────────
+step "GPU drivers"
 
-ask "Hostname [void]: "; read -r HOSTNAME; HOSTNAME="${HOSTNAME:-void}"
-
-while true; do
-    ask "Timezone [America/Toronto]: "
-    read -r TIMEZONE
-    TIMEZONE="${TIMEZONE:-America/Toronto}"
-    [[ -f "/usr/share/zoneinfo/$TIMEZONE" ]] && break
-    err "Invalid timezone: $TIMEZONE"
-done
-
-ask "Locale [en_CA.UTF-8]: "; read -r LOCALE; LOCALE="${LOCALE:-en_CA.UTF-8}"
-ask "Keyboard layout [us]: "; read -r KEYMAP; KEYMAP="${KEYMAP:-us}"
-loadkeys "$KEYMAP" 2>/dev/null && ok "Applied keymap $KEYMAP" || warn "Could not apply $KEYMAP to live session."
-
-ask "Username: "; read -r USERNAME
-while [[ ! "$USERNAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; do
-    err "Invalid username (lowercase letters, digits, - and _ only)."
-    ask "Username: "; read -r USERNAME
-done
-
-read_password "$USERNAME" USER_PASS
-read_password "root" ROOT_PASS
+choose "GPU driver" 1 GPU_CHOICE \
+    "None / auto" \
+    "NVIDIA" \
+    "AMD" \
+    "Intel"
 
 # ───────────────────────── Desktop & login manager ─────────────────────────
-step "Select desktop environment / window manager"
+step "Select desktop environment(s) and login manager"
 
-DE_KEYS=(none kde gnome xfce i3 sway hyprland)
+DE_KEYS=(none plasma gnome xfce cinnamon mate lxqt i3 sway hyprland)
 declare -A DE_LABEL=(
-    [none]="None (pure terminal / TTY)"
-    [kde]="KDE Plasma"
+    [none]="None (terminal only)"
+    [plasma]="KDE Plasma"
     [gnome]="GNOME"
     [xfce]="XFCE"
-    [i3]="i3 (X11 tiling WM)"
-    [sway]="Sway (Wayland tiling WM)"
-    [hyprland]="Hyprland (Wayland tiling WM)"
+    [cinnamon]="Cinnamon"
+    [mate]="MATE"
+    [lxqt]="LXQt"
+    [i3]="i3"
+    [sway]="Sway"
+    [hyprland]="Hyprland"
 )
 
 DE_LABELS=()
 for k in "${DE_KEYS[@]}"; do DE_LABELS+=("${DE_LABEL[$k]}"); done
-choose "Desktop environment" 1 DE_CHOICE "${DE_LABELS[@]}"
+choose "Desktop / window manager" 1 DE_CHOICE "${DE_LABELS[@]}"
 DE_PICK="${DE_KEYS[$((DE_CHOICE - 1))]}"
 
-choose "Login manager (display manager)" 1 DM_CHOICE \
-    "None (start from TTY)" \
+choose "Login manager" 1 DM_CHOICE \
+    "None" \
     "sddm" \
     "gdm" \
     "lightdm"
 
-# ───────────────────────── GPU drivers ─────────────────────────
-step "GPU drivers & extra repos"
-
-choose "GPU driver" 1 GPU_CHOICE \
-    "None / VM / Auto" \
-    "NVIDIA (proprietary, enables nonfree repo)" \
-    "AMD (mesa + vulkan-radeon)" \
-    "Intel (mesa + intel-video-accel)"
-
-choose "Enable extra Void repos?" 1 EXTRA_REPOS \
-    "Yes (nonfree + multilib + multilib-nonfree)" \
-    "No (official free repos only)"
-
-# ───────────────────────── Assemble package list ─────────────────────────
+# ───────────────────────── Package assembly & review ─────────────────────────
 step "Review package list"
 
-add_pkgs base-system grub-x86_64-efi efibootmgr NetworkManager dbus \
-         git curl wget nano sudo xtools
+add_pkgs base-system "$KERNEL_PKG" grub-x86_64-efi efibootmgr NetworkManager dbus sudo nano git curl
 
 (( FS_CHOICE == 2 )) && add_pkgs btrfs-progs
 (( DUAL_BOOT )) && add_pkgs os-prober
 
-if (( EXTRA_REPOS == 1 || GPU_CHOICE == 2 )); then
-    add_pkgs void-repo-nonfree void-repo-multilib void-repo-multilib-nonfree
+if (( GPU_CHOICE == 2 )); then
+    add_pkgs void-repo-nonfree void-repo-multilib void-repo-multilib-nonfree nvidia nvidia-libs-32bit
+elif (( GPU_CHOICE == 3 )); then
+    add_pkgs mesa-dri vulkan-loader mesa-vulkan-radeon
+elif (( GPU_CHOICE == 4 )); then
+    add_pkgs mesa-dri vulkan-loader mesa-vulkan-intel
 fi
 
-case "$GPU_CHOICE" in
-    2) add_pkgs nvidia nvidia-libs-32bit ;;
-    3) add_pkgs mesa-dri vulkan-loader mesa-vulkan-radeon mesa-vaapi mesa-vdpau ;;
-    4) add_pkgs mesa-dri vulkan-loader mesa-vulkan-intel intel-video-accel ;;
-esac
-
 case "$DE_PICK" in
-    kde)      add_pkgs kde5 kde5-baseapps konsole dolphin pipewire wireplumber; add_svc sddm ;;
-    gnome)    add_pkgs gnome gnome-terminal pipewire wireplumber; add_svc gdm ;;
-    xfce)     add_pkgs xfce4 xfce4-terminal lightdm lightdm-gtk3-greeter pipewire wireplumber ;;
-    i3)       add_pkgs xorg i3-gaps i3status dmenu alacritty pipewire wireplumber ;;
-    sway)     add_pkgs sway swaylock swayidle foot wmenu pipewire wireplumber elogind; add_svc elogind ;;
-    hyprland) add_pkgs hyprland kitty wofi pipewire wireplumber elogind; add_svc elogind ;;
+    plasma)   add_pkgs kde5 kde5-baseapps ;;
+    gnome)    add_pkgs gnome gnome-terminal ;;
+    xfce)     add_pkgs xfce4 xfce4-terminal ;;
+    cinnamon) add_pkgs cinnamon gnome-terminal ;;
+    mate)     add_pkgs mate mate-terminal ;;
+    lxqt)     add_pkgs lxqt qterminal ;;
+    i3)       add_pkgs xorg i3 i3status dmenu alacritty ;;
+    sway)     add_pkgs sway swaylock swayidle foot wmenu ;;
+    hyprland) add_pkgs hyprland kitty wofi ;;
 esac
 
 case "$DM_CHOICE" in
@@ -386,24 +426,18 @@ esac
 
 review_packages
 
-# ───────────────────────── Final confirmation ─────────────────────────
+# ───────────────────────── Confirmation ─────────────────────────
 step "Confirm installation"
 
 echo ""
-printf '  %sDisk:%s       %s (%s)\n' "$BOLD" "$RESET" "$DISK" "$( ((DUAL_BOOT)) && echo "dual boot" || echo "ERASE ALL" )"
-printf '  %sFilesystem:%s %s (swap: %s GiB)\n' "$BOLD" "$RESET" "$FS_TYPE" "$SWAP_GIB"
-printf '  %sHost/User:%s  %s / %s\n' "$BOLD" "$RESET" "$HOSTNAME" "$USERNAME"
-printf '  %sDesktop:%s    %s\n' "$BOLD" "$RESET" "${DE_LABEL[$DE_PICK]}"
-echo ""
-ask "Proceed and write to disk? [y/N]: "
+ask "Proceed with installing Void Linux to $DISK? [y/N]: "
 read -r CONFIRM
 [[ "${CONFIRM,,}" == "y" ]] || die "Aborted."
 
-# ───────────────────────── Partition & format ─────────────────────────
-step "Partitioning & formatting $DISK"
+# ───────────────────────── Partition, install & chroot ─────────────────────────
+step "Partitioning, formatting, installing, and configuring"
 
 if (( DUAL_BOOT )); then
-    NEW_NUM=$(sgdisk -F "$DISK" | wc -l)
     sgdisk -n "0:0:${ROOT_END}" -t "0:8300" -c "0:VoidLinux" "$DISK"
     partprobe "$DISK"
     sleep 1
@@ -434,18 +468,11 @@ else
 fi
 
 mount "$EFI_PART" /mnt/boot/efi
-ok "Partitions mounted at /mnt"
-
-# ───────────────────────── Bootstrap Void Linux ─────────────────────────
-step "Installing Void Linux packages into /mnt"
 
 mkdir -p /mnt/var/db/xbps/keys
 cp /var/db/xbps/keys/* /mnt/var/db/xbps/keys/
-
 XBPS_ARCH=x86_64 xbps-install -Sy -R "$REPO_URL" -r /mnt "${PACKAGES[@]}"
-ok "Packages installed"
 
-# ───────────────────────── Swap & fstab ─────────────────────────
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT_PART")
 EFI_UUID=$(blkid -s UUID -o value "$EFI_PART")
 
@@ -463,7 +490,6 @@ EOF
 fi
 
 if (( SWAP_GIB > 0 )); then
-    info "Creating ${SWAP_GIB} GiB swap file..."
     if [[ "$FS_TYPE" == "btrfs" ]]; then
         truncate -s 0 /mnt/swapfile
         chattr +C /mnt/swapfile
@@ -474,15 +500,11 @@ if (( SWAP_GIB > 0 )); then
     echo "/swapfile none swap defaults 0 0" >> /mnt/etc/fstab
 fi
 
-# ───────────────────────── Chroot configuration ─────────────────────────
-step "Configuring system inside chroot"
-
 for dir in /dev /proc /sys /run; do
     mount --rbind "$dir" "/mnt${dir}"
     mount --make-rslave "/mnt${dir}"
 done
 
-# Hostname, keymap, locale, timezone
 echo "$HOSTNAME" > /mnt/etc/hostname
 sed -i "s/^#\(${LOCALE}\)/\1/" /mnt/etc/default/libc-locales || true
 printf 'LANG=%s\nLC_COLLATE=C\n' "$LOCALE" > /mnt/etc/locale.conf
@@ -495,21 +517,17 @@ EOF
 
 ln -sf "/usr/share/zoneinfo/${TIMEZONE}" /mnt/etc/localtime
 
-# Users & passwords
 chroot /mnt useradd -m -G wheel,audio,video,input,storage,network -s /bin/bash "$USERNAME"
 echo "root:${ROOT_PASS}" | chroot /mnt chpasswd
 echo "${USERNAME}:${USER_PASS}" | chroot /mnt chpasswd
 sed -i 's/^# %wheel ALL=(ALL:ALL) ALL/%wheel ALL=(ALL:ALL) ALL/' /mnt/etc/sudoers
 
-# Enable runit services
 for svc in "${ENABLE_SERVICES[@]}"; do
     if [[ -d "/mnt/etc/sv/${svc}" ]]; then
         ln -sfn "/etc/sv/${svc}" "/mnt/etc/runit/runsvdir/default/${svc}"
-        ok "Enabled runit service: ${svc}"
     fi
 done
 
-# Rebuild locales & GRUB
 chroot /mnt xbps-reconfigure -f glibc-locales
 if (( DUAL_BOOT )); then
     grep -q '^GRUB_DISABLE_OS_PROBER=false' /mnt/etc/default/grub || echo 'GRUB_DISABLE_OS_PROBER=false' >> /mnt/etc/default/grub
@@ -518,6 +536,5 @@ chroot /mnt grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloa
 chroot /mnt grub-mkconfig -o /boot/grub/grub.cfg
 chroot /mnt xbps-reconfigure -fa
 
-# ───────────────────────── Finish ─────────────────────────
 umount -R /mnt
-ok "Void Linux installation complete! You can now reboot."
+ok "Void Linux installation complete!"
